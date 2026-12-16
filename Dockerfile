@@ -26,8 +26,8 @@
 # k8s, `--entrypoint` in docker run).
 
 # ---- Builder stage ----
-ARG GO_VERSION=1.26.11
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
+ARG GO_VERSION=1.26.12
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c AS builder
 
 WORKDIR /src
 
