@@ -4,6 +4,10 @@ All notable changes to `leeway` are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- **Go 1.26.12 and `golang.org/x/net` v0.64.0 (`go.mod`, `Dockerfile`)**: govulncheck failed on `main`: go1.26.11's `net/http` has GO-2026-7051 and GO-2026-7052, fixed in go1.26.12, and `golang.org/x/net` v0.63.0 carries the same two, fixed in v0.64.0 (which brings `golang.org/x/crypto` v0.60.0). The `go` directive, the builder's `GO_VERSION` and its digest-pinned `golang:1.26.12-alpine` base image, the `AGENTS.md` toolchain example, and `x/net` all move together, so the image builds with the same toolchain as CI.
+
 ## [0.1.9] - 2026-11-26
 
 ### Fixed

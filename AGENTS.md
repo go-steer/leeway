@@ -84,7 +84,7 @@ dev/ci/presubmits/test-unit                 # go test -race -coverprofile=covera
 dev/ci/presubmits/verify-vuln               # govulncheck ./...
 ```
 
-- **Toolchain alignment:** if your workstation default `go` is newer than the version in [`go.mod`](./go.mod), prefix presubmit runs with the `go.mod` toolchain (e.g. `GOTOOLCHAIN=go1.26.11 dev/tools/ci`) so cached `golangci-lint` and `govulncheck` binaries match the module's Go release.
+- **Toolchain alignment:** if your workstation default `go` is newer than the version in [`go.mod`](./go.mod), prefix presubmit runs with the `go.mod` toolchain (e.g. `GOTOOLCHAIN=go1.26.12 dev/tools/ci`) so cached `golangci-lint` and `govulncheck` binaries match the module's Go release.
 - **Hermetic unit presubmits:** `dev/tools/test-unit` requires no live cluster, no network, and no cloud credentials. Live-cluster tests run non-blocking in `.github/workflows/e2e-kind.yml` (`examples/e2e`) and `.github/workflows/scale-kwok.yml` (`examples/kwok/leeway-scale` and `examples/kwok/leeway-report-scale`).
 - **Docs site:** user-visible CLI, metric, or schema changes update `docs/site/src/content/docs/` alongside `README.md` (verified in `.github/workflows/docs.yml` and `docs-lint.yml`).
 
