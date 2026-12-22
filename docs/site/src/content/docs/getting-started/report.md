@@ -60,11 +60,12 @@ leeway report --profiles-dir=/opt/data/profiles
 
 - `kubeconfig` or `kubeconfig:/path/to/config` — one target per context in the kubeconfig (`--kubeconfig` supplies the path when none is given).
 - `profiles:/path/to/profiles` — the same as `--profiles-dir`.
+- `fleet:<host-project>` — every GKE cluster registered as a Hub membership in `<host-project>` (spanning member projects; non-GKE and missing-cluster memberships are skipped).
 - `<project>`, `<project>/<location>`, or `projects/<project>/locations/<location|->` — every GKE cluster listed under that project (and location) via the GKE API.
 
 ```sh
 leeway report --clusters-from=kubeconfig --output=report.json
-leeway report --clusters-from=my-project/us-central1,other-project
+leeway report --clusters-from=fleet:my-fleet-host,other-project/us-central1
 ```
 
 When multiple scopes are listed and one fails discovery while at least one other succeeds, `leeway report` (and `leeway mcp`) emits a `clusters[]` entry with `"status": "error"` for the failed scope rather than failing the whole run. `--clusters` filters the discovered set in the same way.

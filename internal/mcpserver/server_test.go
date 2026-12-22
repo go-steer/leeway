@@ -1398,3 +1398,170 @@ func TestCallTool_ConcurrentStderrOnSkipIsRaceFree(t *testing.T) {
 		t.Errorf("skip log count = %d, want 8", count)
 	}
 }
+
+func TestCallTool_FleetScopeViaEnvAndToolArg(t *testing.T) {
+	t.Parallel()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/gcp/gkehub.googleapis.com/v1/projects/host-proj/locations/-/memberships":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resources": []map[string]any{
+					{"endpoint": map[string]any{"gkeCluster": map[string]any{
+						"resourceLink": "//container.googleapis.com/projects/proj-a/locations/us-central1/clusters/alpha",
+					}}},
+					{"endpoint": map[string]any{"gkeCluster": map[string]any{
+						"resourceLink": "//container.googleapis.com/projects/proj-b/locations/us-east1/clusters/beta",
+					}}},
+				},
+			})
+		case "/v1/gcp/container.googleapis.com/v1/projects/proj-a/locations/-/clusters":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clusters": []map[string]any{
+					{
+						"name":     "alpha",
+						"location": "us-central1",
+						"controlPlaneEndpointsConfig": map[string]any{
+							"dnsEndpointConfig": map[string]any{"endpoint": "alpha.gke.goog", "allowExternalTraffic": true},
+						},
+					},
+				},
+			})
+		case "/v1/gcp/container.googleapis.com/v1/projects/proj-b/locations/-/clusters":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clusters": []map[string]any{
+					{
+						"name":     "beta",
+						"location": "us-east1",
+						"controlPlaneEndpointsConfig": map[string]any{
+							"dnsEndpointConfig": map[string]any{"endpoint": "beta.gke.goog", "allowExternalTraffic": true},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer proxySrv.Close()
+
+	var seen []string
+	srv := New(Config{
+		Getenv: func(k string) string {
+			switch k {
+			case EnvClustersFrom:
+				return "fleet:host-proj"
+			case clusters.CredentialProxyURLEnv:
+				return proxySrv.URL
+			case "KUBECONFIG":
+				return "/tmp/ambient-ignored.kubeconfig"
+			default:
+				return ""
+			}
+		},
+		CollectReport: func(_ context.Context, targets []clusters.Cluster, _ report.Options) (*report.Report, error) {
+			seen = nil
+			for _, c := range targets {
+				seen = append(seen, c.Identity.String())
+			}
+			return &report.Report{
+				SchemaVersion: report.SchemaVersion,
+				Summary:       report.Summary{ClustersTotal: len(targets), ClustersSucceeded: len(targets)},
+			}, nil
+		},
+	})
+
+	// 1. Omitted args honor explicit LEEWAY_CLUSTERS_FROM=fleet:host-proj even with KUBECONFIG set.
+	raw, err := srv.CallTool(context.Background(), "report", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("CallTool fleet env: %v", err)
+	}
+	if txt, failed := decodeToolText(t, raw); failed {
+		t.Fatalf("LEEWAY_CLUSTERS_FROM=fleet:host-proj failed: %s", txt)
+	}
+	if len(seen) != 2 || seen[0] != "proj-a/us-central1/alpha" || seen[1] != "proj-b/us-east1/beta" {
+		t.Errorf("seen = %v, want [proj-a/us-central1/alpha proj-b/us-east1/beta]", seen)
+	}
+
+	// 2. Bare cluster filter narrows fleet scope to the matching member.
+	rawBare, err := srv.CallTool(context.Background(), "report", json.RawMessage(`{"clusters":"beta"}`))
+	if err != nil {
+		t.Fatalf("CallTool bare cluster under fleet env: %v", err)
+	}
+	if txt, failed := decodeToolText(t, rawBare); failed {
+		t.Fatalf("bare cluster under fleet env failed: %s", txt)
+	}
+	if len(seen) != 1 || seen[0] != "proj-b/us-east1/beta" {
+		t.Errorf("bare filter seen = %v, want [proj-b/us-east1/beta]", seen)
+	}
+
+	// 3. Explicit tool arg clusters_from="fleet:host-proj" works without LEEWAY_CLUSTERS_FROM.
+	srvNoEnv := New(Config{
+		Getenv: func(k string) string {
+			if k == clusters.CredentialProxyURLEnv {
+				return proxySrv.URL
+			}
+			return ""
+		},
+		CollectReport: func(_ context.Context, targets []clusters.Cluster, _ report.Options) (*report.Report, error) {
+			seen = nil
+			for _, c := range targets {
+				seen = append(seen, c.Identity.String())
+			}
+			return &report.Report{
+				SchemaVersion: report.SchemaVersion,
+				Summary:       report.Summary{ClustersTotal: len(targets), ClustersSucceeded: len(targets)},
+			}, nil
+		},
+	})
+	rawArg, err := srvNoEnv.CallTool(context.Background(), "report", json.RawMessage(`{"clusters_from":"fleet:host-proj"}`))
+	if err != nil {
+		t.Fatalf("CallTool clusters_from=fleet:host-proj: %v", err)
+	}
+	if txt, failed := decodeToolText(t, rawArg); failed {
+		t.Fatalf("clusters_from=fleet:host-proj failed: %s", txt)
+	}
+	if len(seen) != 2 {
+		t.Errorf("explicit arg seen = %v, want 2 clusters", seen)
+	}
+
+	// 4. Mixed bare + explicit target failure under LEEWAY_CLUSTERS_FROM=fleet:host-proj
+	// preserves "fleet:host-proj" as the error row's Profile without double-prefixing "gke:".
+	var mixedTargets []clusters.Cluster
+	srvMixed := New(Config{
+		Getenv: func(k string) string {
+			if k == EnvClustersFrom {
+				return "fleet:host-proj"
+			}
+			return ""
+		},
+		ResolveClusters: func(_ context.Context, opts clusters.Options) ([]clusters.Cluster, error) {
+			if opts.ClustersFrom != "" {
+				return nil, errors.New("bare cluster not found in fleet")
+			}
+			return []clusters.Cluster{{
+				Identity: clusters.Identity{Project: "other", Location: "us-east1", Cluster: "prod"},
+				Profile:  "gke:other/us-east1/prod",
+				Config:   &rest.Config{Host: "https://prod.internal"},
+			}}, nil
+		},
+		CollectReport: func(_ context.Context, targets []clusters.Cluster, _ report.Options) (*report.Report, error) {
+			mixedTargets = targets
+			return &report.Report{
+				SchemaVersion: report.SchemaVersion,
+				Summary:       report.Summary{ClustersTotal: len(targets), ClustersSucceeded: 1, ClustersFailed: 1},
+			}, nil
+		},
+	})
+	rawMixed, err := srvMixed.CallTool(context.Background(), "report", json.RawMessage(`{"clusters":"missing,projects/other/locations/us-east1/clusters/prod"}`))
+	if err != nil {
+		t.Fatalf("CallTool mixed fleet: %v", err)
+	}
+	if txt, failed := decodeToolText(t, rawMixed); failed {
+		t.Fatalf("mixed fleet call failed: %s", txt)
+	}
+	if len(mixedTargets) != 2 || mixedTargets[0].Profile != "fleet:host-proj" || mixedTargets[0].ResolveError == nil {
+		t.Fatalf("mixedTargets = %+v, want error target with Profile=fleet:host-proj", mixedTargets)
+	}
+}

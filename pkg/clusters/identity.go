@@ -84,7 +84,7 @@ func ParseClusterRef(raw string) (Identity, bool) {
 	if s == "" || strings.Contains(s, "=") {
 		return Identity{}, false
 	}
-	for _, badPrefix := range []string{"kubeconfig:", "profiles:", "http:", "https:"} {
+	for _, badPrefix := range []string{"kubeconfig:", "profiles:", "fleet:", "http:", "https:"} {
 		if strings.HasPrefix(s, badPrefix) {
 			return Identity{}, false
 		}

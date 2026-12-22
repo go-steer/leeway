@@ -18,7 +18,7 @@ sidebar:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--clusters` | `""` | Comma-separated cluster targets: `projects/<p>/locations/<l>/clusters/<c>` GKE resource paths, `project/location/cluster` GKE triples, `gke_<p>_<l>_<c>` context names, `name=https://endpoint` pairs, or kubeconfig context names. Resolved against `--kubeconfig` / `KUBECONFIG` when set, or used as a filter when `--profiles-dir` or `--clusters-from` is set. |
-| `--clusters-from` | `""` | Comma-separated fleet discovery scopes: `kubeconfig[:/path]`, `profiles:/path/to/profiles`, `<project>[/<location>]`, or `projects/<project>/locations/<loc\|->`. On `report` and `mcp`, if one scope fails discovery while another succeeds, the failed scope is emitted as a `"status": "error"` entry inside `clusters[]`. |
+| `--clusters-from` | `""` | Comma-separated fleet discovery scopes: `kubeconfig[:/path]`, `profiles:/path/to/profiles`, `fleet:<host-project>`, `<project>[/<location>]`, or `projects/<project>/locations/<loc\|->`. On `report` and `mcp`, if one scope fails discovery while another succeeds, the failed scope is emitted as a `"status": "error"` entry inside `clusters[]`. |
 | `--profiles-dir` | `""` | Hermes profiles directory; each Cluster Agent profile is a subdirectory whose `config.yaml` has a `cluster_identity` block. |
 | `--kubeconfig` | `""` | Path to a kubeconfig; empty falls back to `KUBECONFIG`, then `~/.kube/config`. |
 | `--context` | `""` | Kubeconfig context to use instead of its current-context. |

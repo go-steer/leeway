@@ -59,7 +59,7 @@ func newMCPFlagSet(o *mcpOptions, stderr io.Writer) *flag.FlagSet {
 	fs.SetOutput(stderr)
 
 	fs.StringVar(&o.clusters, "clusters", "", "Default comma-separated target clusters when omitted by tool arguments (`projects/<p>/locations/<l>/clusters/<c>`, `<p>/<l>/<c>`, `gke_<p>_<l>_<c>`, `name=https://endpoint`, or kubeconfig contexts).")
-	fs.StringVar(&o.clustersFrom, "clusters-from", "", "Default comma-separated fleet discovery scopes (`kubeconfig[:/path]`, `profiles:/path/to/profiles`, or `<project>[/<location>]`).")
+	fs.StringVar(&o.clustersFrom, "clusters-from", "", "Default comma-separated fleet discovery scopes (`kubeconfig[:/path]`, `profiles:/path/to/profiles`, `fleet:<host-project>`, or `<project>[/<location>]`).")
 	fs.StringVar(&o.profilesDir, "profiles-dir", "", "Path to a Hermes profiles directory where each Cluster Agent profile has a config.yaml with a cluster_identity block.")
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Path to a kubeconfig file (falls back to KUBECONFIG or ~/.kube/config).")
 	fs.StringVar(&o.kubeContext, "context", "", "Default kubeconfig context name for single-cluster fallback.")

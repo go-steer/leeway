@@ -144,7 +144,7 @@ const toolsListJSON = `{
           },
           "clusters_from": {
             "type": "string",
-            "description": "Comma-separated fleet discovery scopes: <project>, <project>/<location>, projects/<project>/locations/-, kubeconfig[:<path>], or profiles:<dir>."
+            "description": "Comma-separated fleet discovery scopes: <project>, <project>/<location>, projects/<project>/locations/-, fleet:<host-project>, kubeconfig[:<path>], or profiles:<dir>."
           },
           "namespace": {
             "type": "string",
@@ -373,7 +373,7 @@ func (s *Server) resolveTargets(ctx context.Context, in ReportArgs) ([]clusters.
 			if scopedErr != nil {
 				merged = append(merged, clusters.Cluster{
 					Identity:     clusters.Identity{Cluster: strings.Join(bare, ",")},
-					Profile:      "gke:" + defaultCloudScope,
+					Profile:      scopeErrorProfile(defaultCloudScope),
 					ResolveError: scopedErr,
 				})
 			} else {
@@ -415,6 +415,14 @@ func (s *Server) resolveTargets(ctx context.Context, in ReportArgs) ([]clusters.
 		}
 		return targets, nil
 	}
+}
+
+func scopeErrorProfile(scope string) string {
+	s := strings.TrimSpace(scope)
+	if s == "kubeconfig" || strings.HasPrefix(s, "fleet:") || strings.HasPrefix(s, "kubeconfig:") || strings.HasPrefix(s, "profiles:") {
+		return s
+	}
+	return "gke:" + s
 }
 
 func ambientMultiClusterError(scope string, targets []clusters.Cluster) error {
