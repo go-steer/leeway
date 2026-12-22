@@ -4,6 +4,8 @@ All notable changes to `leeway` are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-22
+
 ### Added
 
 - **GKE Fleet (`fleet:<host-project>`) Discovery in `--clusters-from` and `LEEWAY_CLUSTERS_FROM` (`pkg/clusters`, `internal/mcpserver`, `cmd/leeway`)**: Extended `--clusters-from` (and `leeway mcp`'s `LEEWAY_CLUSTERS_FROM` / `clusters_from` tool argument) to accept `fleet:<host-project>` scopes, matching `k8s-lookout`'s fleet discovery syntax so callers such as `shipmind` can pass fleet scopes directly without stripping them. Fleet scopes list GKE Hub memberships (`gkehub.googleapis.com`, paginated across all pages), skip non-GKE and `clusterMissing` entries, filter by `--clusters` before listing member projects, and concurrently list each member project via the Container API (`container.googleapis.com`) to resolve control-plane endpoints strictly for registered fleet members. All existing auth modes are honored — Application Default Credentials, `--google-auth=injected`, `CREDENTIAL_PROXY_URL` (`/v1/gcp/gkehub.googleapis.com/` in both native `client-go` and `ShellMode`), and `WATCHER_BROKER_URL` (`/v1/watcher/gcp/gkehub.googleapis.com/`) — while preserving `leeway mcp`'s unscoped ambient multi-cluster sweep guard when `clusters` and `clusters_from` are omitted.
