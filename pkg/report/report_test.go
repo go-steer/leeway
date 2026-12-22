@@ -29,6 +29,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,10 +40,12 @@ import (
 	dynfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/go-steer/leeway/pkg/clusters"
 	"github.com/go-steer/leeway/pkg/leeway"
 	"github.com/go-steer/leeway/pkg/sources/computeclass"
+	"github.com/go-steer/leeway/pkg/sources/topologydrift"
 )
 
 func TestCollect_MultiCluster(t *testing.T) {
@@ -1193,4 +1196,286 @@ func TestCollect_MultiScopePartialFailureEmitsErrorEntry(t *testing.T) {
 	if rep.Clusters[0].Status != StatusOK || rep.Clusters[1].Status != StatusError || !strings.Contains(rep.Clusters[1].Error, "HTTP 403") {
 		t.Errorf("Clusters = %+v", rep.Clusters)
 	}
+}
+
+// TestCollect_FetchViaKubectlPolicyListError verifies that non-NotFound errors
+// on LeewayPolicy, ClusterLeewayPolicy, and ComputeClass reads via kubectl fail
+// the cluster row instead of silently evaluating as if no CRDs were declared,
+// while CRD-not-installed and NotFound responses preserve StatusOK (go-steer/leeway#50).
+func TestCollect_FetchViaKubectlPolicyListError(t *testing.T) {
+	baseCases := `
+  *"get --raw /api/v1/nodes?limit=250")
+    echo '{"apiVersion":"v1","kind":"NodeList","metadata":{},"items":[{"metadata":{"name":"node-a","labels":{"topology.kubernetes.io/zone":"us-central1-a"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4","memory":"16Gi"}}}]}' ;;
+  *"get --raw /api/v1/pods?limit=250")
+    echo '{"apiVersion":"v1","kind":"PodList","metadata":{},"items":[]}' ;;
+  *"get --raw /apis/apps/v1/replicasets?limit=250")
+    echo '{"apiVersion":"apps/v1","kind":"ReplicaSetList","metadata":{},"items":[]}' ;;
+`
+
+	tests := []struct {
+		name           string
+		crdCases       string
+		wantStatus     string
+		wantErrContain []string
+	}{
+		{
+			name: "namespaced LeewayPolicy wrapper refusal surfaces error",
+			crdCases: `
+  *"get leewaypolicies.leeway.lookout.go-steer.io -A -o json")
+    echo "wrapper refused leewaypolicies" >&2
+    exit 3 ;;
+`,
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list leeway policies", "wrapper refused leewaypolicies"},
+		},
+		{
+			name: "namespaced LeewayPolicy fallback Forbidden surfaces error",
+			crdCases: `
+  *"get leewaypolicies.leeway.lookout.go-steer.io -A -o json")
+    echo "credential proxy output truncated" >&2
+    exit 1 ;;
+  *"get namespaces -o json")
+    echo '{"apiVersion":"v1","kind":"NamespaceList","items":[{"metadata":{"name":"ns-a"}}]}' ;;
+  *"get leewaypolicies.leeway.lookout.go-steer.io -n ns-a -o json")
+    echo 'Error from server (Forbidden): leewaypolicies.leeway.lookout.go-steer.io is forbidden' >&2
+    exit 1 ;;
+`,
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list leeway policies", "Forbidden"},
+		},
+		{
+			name: "ClusterLeewayPolicy Forbidden surfaces error",
+			crdCases: `
+  *"get clusterleewaypolicies.leeway.lookout.go-steer.io -o json")
+    echo 'Error from server (Forbidden): clusterleewaypolicies.leeway.lookout.go-steer.io is forbidden' >&2
+    exit 1 ;;
+`,
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list cluster leeway policies", "Forbidden"},
+		},
+		{
+			name: "ComputeClass wrapper refusal surfaces error",
+			crdCases: `
+  *"get computeclasses.cloud.google.com -o json")
+    echo "wrapper refused computeclasses" >&2
+    exit 3 ;;
+`,
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list computeclasses", "wrapper refused computeclasses"},
+		},
+		{
+			name: "uninstalled CRDs keep StatusOK",
+			crdCases: `
+  *"get leewaypolicies.leeway.lookout.go-steer.io -A -o json")
+    echo 'error: the server doesn'\''t have a resource type "leewaypolicies"' >&2
+    exit 1 ;;
+  *"get clusterleewaypolicies.leeway.lookout.go-steer.io -o json")
+    echo 'error: the server doesn'\''t have a resource type "clusterleewaypolicies"' >&2
+    exit 1 ;;
+  *"get computeclasses.cloud.google.com -o json")
+    echo 'error: the server doesn'\''t have a resource type "computeclasses"' >&2
+    exit 1 ;;
+`,
+			wantStatus: StatusOK,
+		},
+		{
+			name: "NotFound CRD responses keep StatusOK",
+			crdCases: `
+  *"get leewaypolicies.leeway.lookout.go-steer.io -A -o json")
+    echo 'Error from server (NotFound): the server could not find the requested resource' >&2
+    exit 1 ;;
+  *"get clusterleewaypolicies.leeway.lookout.go-steer.io -o json")
+    echo 'Error from server (NotFound): the server could not find the requested resource' >&2
+    exit 1 ;;
+  *"get computeclasses.cloud.google.com -o json")
+    echo 'Error from server (NotFound): the server could not find the requested resource' >&2
+    exit 1 ;;
+`,
+			wantStatus: StatusOK,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			installFakeKubectl(t, "case \"$args\" in\n"+baseCases+tc.crdCases+"  *)\n    echo '{\"apiVersion\":\"v1\",\"kind\":\"List\",\"metadata\":{},\"items\":[]}' ;;\nesac\n")
+			t.Setenv("CREDENTIAL_PROXY_URL", "http://127.0.0.1:18080")
+			t.Setenv("WATCHER_BROKER_URL", "")
+			t.Setenv("WATCHER_BROKER_TOKEN_FILE", "")
+
+			rep, err := Collect(context.Background(), []clusters.Cluster{
+				{Identity: clusters.Identity{Cluster: "proxied"}, Context: "gke_p_r_c"},
+			}, Options{
+				Now:     time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+				Timeout: 10 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			if len(rep.Clusters) != 1 {
+				t.Fatalf("len(Clusters) = %d, want 1", len(rep.Clusters))
+			}
+			cr := rep.Clusters[0]
+			if cr.Status != tc.wantStatus {
+				t.Fatalf("Status = %q (Error=%q), want %q", cr.Status, cr.Error, tc.wantStatus)
+			}
+			if tc.wantStatus == StatusOK && cr.Error != "" {
+				t.Errorf("Error = %q, want empty for StatusOK", cr.Error)
+			}
+			for _, sub := range tc.wantErrContain {
+				if !strings.Contains(cr.Error, sub) {
+					t.Errorf("Error = %q, want substring %q", cr.Error, sub)
+				}
+			}
+		})
+	}
+}
+
+// TestCollect_ClientGoPolicyListError verifies the client-go path surfaces
+// non-NotFound errors from served LeewayPolicy, ClusterLeewayPolicy, and
+// ComputeClass list calls while treating NotFound as empty.
+func TestCollect_ClientGoPolicyListError(t *testing.T) {
+	t.Parallel()
+
+	newClients := func(failResource string, failErr error) (kubernetes.Interface, dynamic.Interface) {
+		client := kubefake.NewSimpleClientset(&corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "n1",
+				Labels: map[string]string{"topology.kubernetes.io/zone": "us-central1-a"},
+			},
+			Status: corev1.NodeStatus{
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+				Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("4"),
+					corev1.ResourceMemory: resource.MustParse("16Gi"),
+				},
+			},
+		})
+		client.Resources = []*metav1.APIResourceList{
+			{
+				GroupVersion: topologydrift.PolicyGroup + "/" + topologydrift.PolicyVersion,
+				APIResources: []metav1.APIResource{
+					{Name: topologydrift.PolicyGVR().Resource, Kind: topologydrift.PolicyKind, Namespaced: true},
+					{Name: topologydrift.ClusterPolicyGVR().Resource, Kind: topologydrift.ClusterPolicyKind, Namespaced: false},
+				},
+			},
+			{
+				GroupVersion: computeclass.ComputeClassGVR().GroupVersion().String(),
+				APIResources: []metav1.APIResource{
+					{Name: computeclass.ComputeClassGVR().Resource, Kind: "ComputeClass", Namespaced: false},
+				},
+			},
+		}
+
+		scheme := runtime.NewScheme()
+		dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+			topologydrift.PolicyGVR():        "LeewayPolicyList",
+			topologydrift.ClusterPolicyGVR(): "ClusterLeewayPolicyList",
+			computeclass.ComputeClassGVR():   "ComputeClassList",
+		})
+		if failResource != "" && failErr != nil {
+			dyn.PrependReactor("list", failResource, func(_ k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, failErr
+			})
+		}
+		return client, dyn
+	}
+
+	tests := []struct {
+		name           string
+		failResource   string
+		failErr        error
+		wantStatus     string
+		wantErrContain []string
+	}{
+		{
+			name:           "namespaced LeewayPolicy Forbidden surfaces error",
+			failResource:   topologydrift.PolicyGVR().Resource,
+			failErr:        apierrors.NewForbidden(schema.GroupResource{Group: topologydrift.PolicyGroup, Resource: "leewaypolicies"}, "", errors.New("denied")),
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list leeway policies", "forbidden"},
+		},
+		{
+			name:           "ClusterLeewayPolicy Forbidden surfaces error",
+			failResource:   topologydrift.ClusterPolicyGVR().Resource,
+			failErr:        apierrors.NewForbidden(schema.GroupResource{Group: topologydrift.PolicyGroup, Resource: "clusterleewaypolicies"}, "", errors.New("denied")),
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list cluster leeway policies", "forbidden"},
+		},
+		{
+			name:           "ComputeClass Forbidden surfaces error",
+			failResource:   computeclass.ComputeClassGVR().Resource,
+			failErr:        apierrors.NewForbidden(schema.GroupResource{Group: "cloud.google.com", Resource: "computeclasses"}, "", errors.New("denied")),
+			wantStatus:     StatusError,
+			wantErrContain: []string{"list computeclasses", "forbidden"},
+		},
+		{
+			name:         "NotFound on LeewayPolicy keeps StatusOK",
+			failResource: topologydrift.PolicyGVR().Resource,
+			failErr:      apierrors.NewNotFound(schema.GroupResource{Group: topologydrift.PolicyGroup, Resource: "leewaypolicies"}, ""),
+			wantStatus:   StatusOK,
+		},
+		{
+			name:         "NotFound on ClusterLeewayPolicy keeps StatusOK",
+			failResource: topologydrift.ClusterPolicyGVR().Resource,
+			failErr:      apierrors.NewNotFound(schema.GroupResource{Group: topologydrift.PolicyGroup, Resource: "clusterleewaypolicies"}, ""),
+			wantStatus:   StatusOK,
+		},
+		{
+			name:         "NotFound on ComputeClass keeps StatusOK",
+			failResource: computeclass.ComputeClassGVR().Resource,
+			failErr:      apierrors.NewNotFound(schema.GroupResource{Group: "cloud.google.com", Resource: "computeclasses"}, ""),
+			wantStatus:   StatusOK,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, dyn := newClients(tc.failResource, tc.failErr)
+			rep, err := Collect(context.Background(), []clusters.Cluster{
+				{Identity: clusters.Identity{Cluster: "c1"}},
+			}, Options{
+				Now: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+				ClientBuilder: func(_ clusters.Cluster) (kubernetes.Interface, dynamic.Interface, error) {
+					return client, dyn, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			cr := rep.Clusters[0]
+			if cr.Status != tc.wantStatus {
+				t.Fatalf("Status = %q (Error=%q), want %q", cr.Status, cr.Error, tc.wantStatus)
+			}
+			for _, sub := range tc.wantErrContain {
+				if !strings.Contains(strings.ToLower(cr.Error), strings.ToLower(sub)) {
+					t.Errorf("Error = %q, want substring %q", cr.Error, sub)
+				}
+			}
+		})
+	}
+
+	t.Run("discovery Forbidden on LeewayPolicy group surfaces error", func(t *testing.T) {
+		t.Parallel()
+		client, dyn := newClients("", nil)
+		fc := client.(*kubefake.Clientset)
+		fc.PrependReactor("get", "resource", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: topologydrift.PolicyGroup}, "", errors.New("discovery denied"))
+		})
+		rep, err := Collect(context.Background(), []clusters.Cluster{
+			{Identity: clusters.Identity{Cluster: "c1"}},
+		}, Options{
+			Now: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+			ClientBuilder: func(_ clusters.Cluster) (kubernetes.Interface, dynamic.Interface, error) {
+				return client, dyn, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		cr := rep.Clusters[0]
+		if cr.Status != StatusError || !strings.Contains(cr.Error, "discover leeway policies") {
+			t.Fatalf("ClusterReport = %+v, want StatusError containing \"discover leeway policies\"", cr)
+		}
+	})
 }

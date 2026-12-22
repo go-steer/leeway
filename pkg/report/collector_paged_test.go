@@ -17,7 +17,9 @@ package report
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -277,6 +279,33 @@ func TestIsKubectlContinueExpired(t *testing.T) {
 	} {
 		if got := isKubectlContinueExpired(tc.err); got != tc.want {
 			t.Errorf("isKubectlContinueExpired(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestIsKubectlResourceNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{exec.ErrNotFound, false},
+		{errors.New("kubectl get leewaypolicies: exit status 3"), false},
+		{errors.New("kubectl get leewaypolicies: wrapper refused command"), false},
+		{errors.New("kubectl get leewaypolicies: allowlist entry not found"), false},
+		{errors.New("kubectl get leewaypolicies: 404 page not found"), false},
+		{errors.New("kubectl get leewaypolicies: helper: command not found"), false},
+		{fmt.Errorf("%w (namespace fallback failed: Error from server (NotFound): namespaces not found)", errKubectlOutputTruncated), false},
+		{errors.New("kubectl get leewaypolicies: Error from server (Forbidden): leewaypolicies is forbidden"), false},
+		{errors.New("kubectl get leewaypolicies: error: the server doesn't have a resource type \"leewaypolicies\""), true},
+		{errors.New("kubectl get leewaypolicies: error: the server does not have a resource type \"leewaypolicies\""), true},
+		{errors.New("kubectl get leewaypolicies: Error from server (NotFound): the server could not find the requested resource"), true},
+		{errors.New("kubectl get leewaypolicies: the server could not find the requested resource"), true},
+		{errors.New("kubectl get leewaypolicies: no matches for kind \"LeewayPolicy\" in version \"leeway.lookout.go-steer.io/v1alpha1\""), true},
+		{errors.New("kubectl get leewaypolicies: Error from server (NotFound): namespaces \"ns-vanished\" not found"), true},
+	} {
+		if got := isKubectlResourceNotFound(tc.err); got != tc.want {
+			t.Errorf("isKubectlResourceNotFound(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }
