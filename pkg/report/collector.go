@@ -31,6 +31,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
@@ -296,13 +297,33 @@ func collectCluster(ctx context.Context, target clusters.Cluster, opts Options, 
 			stss, _ = listStatefulSets(ctx, client, namespaces)
 			pvcs, _ = listPVCs(ctx, client, namespaces)
 			pvs, _ = listPVs(ctx, client)
-			policies, clusterPolicies = listPolicies(ctx, client, dyn, namespaces)
+			policies, clusterPolicies, err = listPolicies(ctx, client, dyn, namespaces)
+			if err != nil {
+				cr.Status = StatusError
+				cr.Error = err.Error()
+				return cr
+			}
 		}
 
-		if runCC && dyn != nil && computeclass.ComputeClassesServed(client) {
-			if list, err := listComputeClasses(ctx, dyn); err == nil && len(list) > 0 {
-				classes = list
-				ccServed = true
+		if runCC && dyn != nil {
+			served, err := computeClassesServed(client)
+			if err != nil {
+				cr.Status = StatusError
+				cr.Error = fmt.Sprintf("discover computeclasses: %v", err)
+				return cr
+			}
+			if served {
+				list, err := listComputeClasses(ctx, dyn)
+				if err != nil {
+					if !apierrors.IsNotFound(err) {
+						cr.Status = StatusError
+						cr.Error = fmt.Sprintf("list computeclasses: %v", err)
+						return cr
+					}
+				} else if len(list) > 0 {
+					classes = list
+					ccServed = true
+				}
 			}
 		}
 	}
@@ -543,26 +564,83 @@ func unstructuredLister(resource dynamic.ResourceInterface) pageLister[unstructu
 	}
 }
 
-func listPolicies(ctx context.Context, client kubernetes.Interface, dyn dynamic.Interface, namespaces []string) (policies, clusterPolicies []*unstructured.Unstructured) {
-	if dyn == nil {
+func discoverGroupResources(client kubernetes.Interface, groupVersion string) ([]metav1.APIResource, error) {
+	if client == nil {
 		return nil, nil
 	}
-	namespaced, clusterScoped := topologydrift.PoliciesServed(client)
+	resources, err := client.Discovery().ServerResourcesForGroupVersion(groupVersion)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if resources == nil {
+		return nil, nil
+	}
+	return resources.APIResources, nil
+}
+
+func policiesServed(client kubernetes.Interface) (namespaced, clusterScoped bool, err error) {
+	apiResources, err := discoverGroupResources(client, topologydrift.PolicyGroup+"/"+topologydrift.PolicyVersion)
+	if err != nil {
+		return false, false, err
+	}
+	for _, r := range apiResources {
+		switch r.Name {
+		case topologydrift.PolicyGVR().Resource:
+			namespaced = true
+		case topologydrift.ClusterPolicyGVR().Resource:
+			clusterScoped = true
+		}
+	}
+	return namespaced, clusterScoped, nil
+}
+
+func computeClassesServed(client kubernetes.Interface) (bool, error) {
+	apiResources, err := discoverGroupResources(client, computeclass.ComputeClassGVR().GroupVersion().String())
+	if err != nil {
+		return false, err
+	}
+	for _, r := range apiResources {
+		if r.Name == computeclass.ComputeClassGVR().Resource {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func listPolicies(ctx context.Context, client kubernetes.Interface, dyn dynamic.Interface, namespaces []string) (policies, clusterPolicies []*unstructured.Unstructured, err error) {
+	if dyn == nil {
+		return nil, nil, nil
+	}
+	namespaced, clusterScoped, err := policiesServed(client)
+	if err != nil {
+		return nil, nil, fmt.Errorf("discover leeway policies: %w", err)
+	}
 	if namespaced {
 		for _, ns := range namespaces {
 			items, err := kube.CollectPages(ctx, unstructuredLister(dyn.Resource(topologydrift.PolicyGVR()).Namespace(ns)), kept[unstructured.Unstructured])
 			if err != nil {
-				continue
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return nil, nil, fmt.Errorf("list leeway policies: %w", err)
 			}
 			policies = append(policies, items...)
 		}
 	}
 	if clusterScoped && slices.Contains(namespaces, metav1.NamespaceAll) {
-		if items, err := kube.CollectPages(ctx, unstructuredLister(dyn.Resource(topologydrift.ClusterPolicyGVR())), kept[unstructured.Unstructured]); err == nil {
+		items, err := kube.CollectPages(ctx, unstructuredLister(dyn.Resource(topologydrift.ClusterPolicyGVR())), kept[unstructured.Unstructured])
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				return nil, nil, fmt.Errorf("list cluster leeway policies: %w", err)
+			}
+		} else {
 			clusterPolicies = items
 		}
 	}
-	return policies, clusterPolicies
+	return policies, clusterPolicies, nil
 }
 
 func listComputeClasses(ctx context.Context, dyn dynamic.Interface) ([]*unstructured.Unstructured, error) {
@@ -641,11 +719,13 @@ func fetchViaKubectl(ctx context.Context, target clusters.Cluster, namespaces []
 				out.pvcs = append(out.pvcs, pvcs...)
 			}
 
-			_ = kubectlGetNamespacedJSON(ctx, baseArgs, policyResource, ns, nil, true, &fallbackNS, func(polList *unstructured.UnstructuredList) {
+			if err := kubectlGetNamespacedJSON(ctx, baseArgs, policyResource, ns, nil, &fallbackNS, func(polList *unstructured.UnstructuredList) {
 				for i := range polList.Items {
 					out.policies = append(out.policies, &polList.Items[i])
 				}
-			})
+			}); err != nil && !isKubectlResourceNotFound(err) {
+				return nil, fmt.Errorf("list leeway policies: %w", err)
+			}
 		}
 	}
 
@@ -656,7 +736,11 @@ func fetchViaKubectl(ctx context.Context, target clusters.Cluster, namespaces []
 
 		if slices.Contains(namespaces, metav1.NamespaceAll) {
 			var cpolList unstructured.UnstructuredList
-			if err := kubectlGetJSON(ctx, baseArgs, clusterPolicyResource, "", false, nil, &cpolList); err == nil {
+			if err := kubectlGetJSON(ctx, baseArgs, clusterPolicyResource, "", false, nil, &cpolList); err != nil {
+				if !isKubectlResourceNotFound(err) {
+					return nil, fmt.Errorf("list cluster leeway policies: %w", err)
+				}
+			} else {
 				for i := range cpolList.Items {
 					out.clusterPolicies = append(out.clusterPolicies, &cpolList.Items[i])
 				}
@@ -666,7 +750,11 @@ func fetchViaKubectl(ctx context.Context, target clusters.Cluster, namespaces []
 
 	if runCC {
 		var ccList unstructured.UnstructuredList
-		if err := kubectlGetJSON(ctx, baseArgs, "computeclasses.cloud.google.com", "", false, nil, &ccList); err == nil {
+		if err := kubectlGetJSON(ctx, baseArgs, "computeclasses.cloud.google.com", "", false, nil, &ccList); err != nil {
+			if !isKubectlResourceNotFound(err) {
+				return nil, fmt.Errorf("list computeclasses: %w", err)
+			}
+		} else {
 			out.ccServed = true
 			for i := range ccList.Items {
 				out.classes = append(out.classes, &ccList.Items[i])
@@ -816,7 +904,6 @@ func kubectlGetNamespacedJSON[L any](
 	resource string,
 	ns string,
 	extraArgs []string,
-	bestEffort bool,
 	cachedNamespaces *namespaceFallbackCache,
 	consume func(*L),
 ) error {
@@ -848,7 +935,7 @@ func kubectlGetNamespacedJSON[L any](
 	for _, singleNS := range cachedNamespaces.names {
 		var nsItems L
 		if nsErr := kubectlGetJSON(ctx, baseArgs, resource, singleNS, false, extraArgs, &nsItems); nsErr != nil {
-			if isKubectlNotFound(nsErr) || bestEffort {
+			if isKubectlResourceNotFound(nsErr) {
 				continue
 			}
 			return nsErr
@@ -858,12 +945,21 @@ func kubectlGetNamespacedJSON[L any](
 	return nil
 }
 
-func isKubectlNotFound(err error) bool {
-	if err == nil {
+// isKubectlResourceNotFound reports whether err indicates that the requested
+// CRD/resource type or namespace does not exist on the cluster (as opposed to
+// an RBAC denial, wrapper refusal, timeout, truncation, or server error).
+// It intentionally avoids bare "not found" matching so wrapper/proxy errors
+// (e.g. "allowlist entry not found" or "command not found") are not swallowed.
+func isKubectlResourceNotFound(err error) bool {
+	if err == nil || errors.Is(err, exec.ErrNotFound) || errors.Is(err, errKubectlOutputTruncated) {
 		return false
 	}
 	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "(notfound)") || strings.Contains(lower, "not found")
+	return strings.Contains(lower, "(notfound)") ||
+		strings.Contains(lower, "doesn't have a resource type") ||
+		strings.Contains(lower, "does not have a resource type") ||
+		strings.Contains(lower, "the server could not find the requested resource") ||
+		strings.Contains(lower, "no matches for kind")
 }
 
 func isKubectlContinueExpired(err error) bool {

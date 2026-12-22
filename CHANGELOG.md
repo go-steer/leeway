@@ -4,6 +4,10 @@ All notable changes to `leeway` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Surface Failed `LeewayPolicy` / `ClusterLeewayPolicy` / `ComputeClass` List Reads in `leeway report` (`pkg/report/collector.go`)**: `fetchViaKubectl` and `listPolicies` / `listComputeClasses` previously discarded non-`NotFound` errors when reading `LeewayPolicy`, `ClusterLeewayPolicy`, and `ComputeClass` CRDs, so a wrapper refusal, RBAC denial, or timeout left the cluster row `"status": "ok"` and evaluated workloads as if no policies or compute classes existed (`#50`). Uninstalled CRDs (`the server doesn't have a resource type`, `NotFound`, `no matches for kind`) and empty lists keep `"status": "ok"`; any other read failure now fails the cluster row with `"status": "error"` and the underlying error message so callers can distinguish "no policies declared" from "policies not read".
+
 ### Security
 
 - **Go 1.26.12 and `golang.org/x/net` v0.64.0 (`go.mod`, `Dockerfile`)**: govulncheck failed on `main`: go1.26.11's `net/http` has GO-2026-7051 and GO-2026-7052, fixed in go1.26.12, and `golang.org/x/net` v0.63.0 carries the same two, fixed in v0.64.0 (which brings `golang.org/x/crypto` v0.60.0). The `go` directive, the builder's `GO_VERSION` and its digest-pinned `golang:1.26.12-alpine` base image, the `AGENTS.md` toolchain example, and `x/net` all move together, so the image builds with the same toolchain as CI.
