@@ -586,4 +586,88 @@ func TestResolve_FleetScope_CancellationAndBrokerOwnFailureDoNotTruncate(t *test
 			t.Fatalf("err = %v, want broker UPSTREAM_UNAVAILABLE error", err)
 		}
 	})
+
+	t.Run("non_skippable_member_project_5xx_fails_or_emits_error_row", func(t *testing.T) {
+		members := []*gkehub.Membership{
+			gkeMembership("//container.googleapis.com/projects/proj-a/locations/us-central1/clusters/alpha"),
+			gkeMembership("//container.googleapis.com/projects/proj-b/locations/us-east1/clusters/beta"),
+		}
+		listGKE := func(_ context.Context, parent string) ([]*container.Cluster, error) {
+			if strings.Contains(parent, "proj-a") {
+				return []*container.Cluster{dnsCluster("alpha", "us-central1", "alpha.gke.goog", false)}, nil
+			}
+			return nil, &googleapi.Error{Code: http.StatusServiceUnavailable, Message: "backend timeout"}
+		}
+		staticTS := func(context.Context) (oauth2.TokenSource, error) {
+			return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"}), nil
+		}
+
+		// KeepFailedScopes=false: must fail rather than silently truncating the fleet.
+		_, err := Resolve(context.Background(), Options{
+			ClustersFrom: "fleet:host-proj",
+			ListFleetMemberships: func(_ context.Context, _ string) ([]*gkehub.Membership, error) {
+				return members, nil
+			},
+			ListGKE:     listGKE,
+			TokenSource: staticTS,
+		})
+		if err == nil || !strings.Contains(err.Error(), "proj-b") {
+			t.Fatalf("KeepFailedScopes=false err = %v, want error naming proj-b", err)
+		}
+
+		// KeepFailedScopes=true: preserves reachable proj-a cluster AND emits ResolveError row for proj-b.
+		got, err := Resolve(context.Background(), Options{
+			ClustersFrom:     "fleet:host-proj",
+			KeepFailedScopes: true,
+			ListFleetMemberships: func(_ context.Context, _ string) ([]*gkehub.Membership, error) {
+				return members, nil
+			},
+			ListGKE:     listGKE,
+			TokenSource: staticTS,
+		})
+		if err != nil {
+			t.Fatalf("KeepFailedScopes=true unexpected err: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("KeepFailedScopes=true got %d entries, want 2: %+v", len(got), got)
+		}
+		var okCount, errCount int
+		for _, c := range got {
+			if c.ResolveError != nil {
+				errCount++
+				if c.Profile != "fleet:host-proj:proj-b" {
+					t.Errorf("error row Profile = %q, want fleet:host-proj:proj-b", c.Profile)
+				}
+			} else {
+				okCount++
+			}
+		}
+		if okCount != 1 || errCount != 1 {
+			t.Fatalf("got okCount=%d errCount=%d, want 1 and 1", okCount, errCount)
+		}
+	})
+
+	t.Run("hub_unreachable_locations_return_error", func(t *testing.T) {
+		hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resources": []map[string]any{
+					{"endpoint": map[string]any{"gkeCluster": map[string]any{
+						"resourceLink": "//container.googleapis.com/projects/proj-a/locations/us-central1/clusters/alpha",
+					}}},
+				},
+				"unreachable": []string{"projects/host-proj/locations/europe-west1"},
+			})
+		}))
+		defer hubSrv.Close()
+
+		_, err := Resolve(context.Background(), Options{
+			ClustersFrom:   "fleet:host-proj",
+			GoogleAuth:     GoogleAuthInjected,
+			GKEHubEndpoint: hubSrv.URL,
+		})
+		if err == nil || !strings.Contains(err.Error(), "unreachable") || !strings.Contains(err.Error(), "europe-west1") {
+			t.Fatalf("err = %v, want unreachable location error naming europe-west1", err)
+		}
+	})
 }

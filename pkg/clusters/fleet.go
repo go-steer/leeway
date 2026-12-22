@@ -143,12 +143,22 @@ dispatch:
 					return nil, fmt.Errorf("credential proxy %s answered %s while listing fleet member project %s: %w", disc.Broker.URL, why, project, listErr)
 				}
 			}
+			wrappedErr := fmt.Errorf("list GKE clusters in fleet member project %s: %w", project, listErr)
 			if opts.OnSkip != nil {
-				opts.OnSkip(project, fmt.Errorf("list GKE clusters in fleet member project %s: %w", project, listErr))
+				opts.OnSkip(project, wrappedErr)
 			}
 			lastSkipErr = listErr
-			if !isFleetSkippableProjectErr(listErr) && firstErr == nil {
-				firstErr = listErr
+			if !isFleetSkippableProjectErr(listErr) {
+				if firstErr == nil {
+					firstErr = wrappedErr
+				}
+				if opts.KeepFailedScopes {
+					out = append(out, Cluster{
+						Identity:     Identity{Cluster: sc.display + ":" + project, Project: project},
+						Profile:      sc.display + ":" + project,
+						ResolveError: wrappedErr,
+					})
+				}
 			}
 			continue
 		}
@@ -200,10 +210,22 @@ dispatch:
 		return strings.Compare(a.Identity.String(), b.Identity.String())
 	})
 
-	if len(out) == 0 {
-		if firstErr != nil {
+	runnable := 0
+	for _, c := range out {
+		if c.ResolveError == nil {
+			runnable++
+		}
+	}
+
+	if firstErr != nil {
+		if runnable == 0 {
 			return nil, fmt.Errorf("no reachable GKE clusters in %s: %w", sc.display, firstErr)
 		}
+		if !opts.KeepFailedScopes {
+			return nil, fmt.Errorf("list fleet member projects for %s: %w", sc.display, firstErr)
+		}
+	}
+	if runnable == 0 {
 		if lastSkipErr != nil {
 			return nil, fmt.Errorf("no reachable GKE clusters in %s: %w", sc.display, lastSkipErr)
 		}
@@ -273,13 +295,22 @@ func listFleetMemberships(
 	if err != nil {
 		return nil, fmt.Errorf("GKE Hub API client: %w", err)
 	}
-	var out []*gkehub.Membership
+	var (
+		out         []*gkehub.Membership
+		unreachable []string
+	)
 	err = svc.Projects.Locations.Memberships.List(parent).Pages(ctx, func(r *gkehub.ListMembershipsResponse) error {
 		out = append(out, r.Resources...)
+		unreachable = append(unreachable, r.Unreachable...)
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(unreachable) > 0 {
+		slices.Sort(unreachable)
+		unreachable = slices.Compact(unreachable)
+		return nil, fmt.Errorf("fleet locations unreachable while listing %s: %s", parent, strings.Join(unreachable, ", "))
 	}
 	return out, nil
 }
