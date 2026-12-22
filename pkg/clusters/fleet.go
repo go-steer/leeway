@@ -63,65 +63,35 @@ func resolveFleetScope(
 		}
 	}
 
-	members, err := listFleetMemberships(ctx, hubParent, opts.ListFleetMemberships, disc.Broker, ts, googleAuthMode, opts.GKEHubEndpoint)
+	members, unreachable, err := listFleetMemberships(ctx, hubParent, opts.ListFleetMemberships, disc.Broker, ts, googleAuthMode, opts.GKEHubEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("list fleet memberships under %s: %w", hubParent, err)
 	}
-
-	want := make(map[string]bool)
-	var projects []string
-	seenProjects := make(map[string]bool)
-	for _, m := range members {
-		if m == nil || m.Endpoint == nil || m.Endpoint.GkeCluster == nil {
-			continue
+	var unreachErr error
+	if len(unreachable) > 0 {
+		slices.Sort(unreachable)
+		unreachable = slices.Compact(unreachable)
+		unreachErr = fmt.Errorf("fleet locations unreachable while listing %s: %s", hubParent, strings.Join(unreachable, ", "))
+		if opts.OnSkip != nil {
+			opts.OnSkip(sc.display, unreachErr)
 		}
-		if m.Endpoint.GkeCluster.ClusterMissing {
-			continue
-		}
-		id, ok := parseFleetClusterResourceLink(m.Endpoint.GkeCluster.ResourceLink)
-		if !ok {
-			continue
-		}
-		if len(filterSpecs) > 0 && !matchesFilter(id, "", filterSpecs) {
-			continue
-		}
-		want[id.String()] = true
-		if !seenProjects[id.Project] {
-			seenProjects[id.Project] = true
-			projects = append(projects, id.Project)
+		if !opts.KeepFailedScopes {
+			return nil, unreachErr
 		}
 	}
 
+	want, projects := filterFleetMemberships(members, filterSpecs)
 	if len(projects) == 0 {
+		if unreachErr != nil {
+			return nil, unreachErr
+		}
 		if !multiScope {
 			return nil, fmt.Errorf("no reachable GKE clusters found in %s", sc.display)
 		}
 		return nil, nil
 	}
-	slices.Sort(projects)
 
-	// List member projects concurrently with bounded concurrency. Each goroutine
-	// writes to its own slice index so no mutex is needed around the results.
-	perProjectClusters := make([][]*container.Cluster, len(projects))
-	perProjectErrs := make([]error, len(projects))
-	slots := make(chan struct{}, fleetListConcurrency)
-	var wg sync.WaitGroup
-dispatch:
-	for i, project := range projects {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			break dispatch
-		}
-		wg.Add(1)
-		go func(idx int, proj string) {
-			defer wg.Done()
-			defer func() { <-slots }()
-			parent := fmt.Sprintf("projects/%s/locations/-", proj)
-			perProjectClusters[idx], perProjectErrs[idx] = listGKEClusters(ctx, parent, opts.ListGKE, disc.Broker, ts, googleAuthMode, disc.GKEEndpoint)
-		}(i, project)
-	}
-	wg.Wait()
+	perProjectClusters, perProjectErrs := listFleetProjectsConcurrently(ctx, projects, opts.ListGKE, disc, ts, googleAuthMode)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("list fleet member projects for %s: %w", sc.display, err)
 	}
@@ -206,6 +176,14 @@ dispatch:
 		}
 	}
 
+	if unreachErr != nil && opts.KeepFailedScopes {
+		out = append(out, Cluster{
+			Identity:     Identity{Cluster: sc.display + ":unreachable", Project: sc.project},
+			Profile:      sc.display + ":unreachable",
+			ResolveError: unreachErr,
+		})
+	}
+
 	slices.SortFunc(out, func(a, b Cluster) int {
 		return strings.Compare(a.Identity.String(), b.Identity.String())
 	})
@@ -226,6 +204,9 @@ dispatch:
 		}
 	}
 	if runnable == 0 {
+		if unreachErr != nil {
+			return nil, unreachErr
+		}
 		if lastSkipErr != nil {
 			return nil, fmt.Errorf("no reachable GKE clusters in %s: %w", sc.display, lastSkipErr)
 		}
@@ -234,6 +215,62 @@ dispatch:
 		}
 	}
 	return out, nil
+}
+
+func filterFleetMemberships(members []*gkehub.Membership, filterSpecs []string) (map[string]bool, []string) {
+	want := make(map[string]bool)
+	var projects []string
+	seenProjects := make(map[string]bool)
+	for _, m := range members {
+		if m == nil || m.Endpoint == nil || m.Endpoint.GkeCluster == nil || m.Endpoint.GkeCluster.ClusterMissing {
+			continue
+		}
+		id, ok := parseFleetClusterResourceLink(m.Endpoint.GkeCluster.ResourceLink)
+		if !ok {
+			continue
+		}
+		if len(filterSpecs) > 0 && !matchesFilter(id, "", filterSpecs) {
+			continue
+		}
+		want[id.String()] = true
+		if !seenProjects[id.Project] {
+			seenProjects[id.Project] = true
+			projects = append(projects, id.Project)
+		}
+	}
+	slices.Sort(projects)
+	return want, projects
+}
+
+func listFleetProjectsConcurrently(
+	ctx context.Context,
+	projects []string,
+	customList func(ctx context.Context, parent string) ([]*container.Cluster, error),
+	disc Discoverer,
+	ts oauth2.TokenSource,
+	googleAuthMode string,
+) ([][]*container.Cluster, []error) {
+	perProjectClusters := make([][]*container.Cluster, len(projects))
+	perProjectErrs := make([]error, len(projects))
+	slots := make(chan struct{}, fleetListConcurrency)
+	var wg sync.WaitGroup
+dispatch:
+	for i, project := range projects {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			break dispatch
+		}
+		wg.Add(1)
+		go func(idx int, proj string) {
+			defer wg.Done()
+			defer func() { <-slots }()
+			parent := fmt.Sprintf("projects/%s/locations/-", proj)
+			perProjectClusters[idx], perProjectErrs[idx] = listGKEClusters(ctx, parent, customList, disc.Broker, ts, googleAuthMode, disc.GKEEndpoint)
+		}(i, project)
+	}
+	wg.Wait()
+	return perProjectClusters, perProjectErrs
 }
 
 // parseFleetClusterResourceLink parses a GKE Hub membership's GKE resourceLink:
@@ -273,9 +310,10 @@ func listFleetMemberships(
 	ts oauth2.TokenSource,
 	googleAuthMode string,
 	gkeHubEndpoint string,
-) ([]*gkehub.Membership, error) {
+) ([]*gkehub.Membership, []string, error) {
 	if custom != nil {
-		return custom(ctx, parent)
+		members, err := custom(ctx, parent)
+		return members, nil, err
 	}
 	var (
 		svc *gkehub.Service
@@ -293,7 +331,7 @@ func listFleetMemberships(
 		svc, err = gkehub.NewService(ctx)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("GKE Hub API client: %w", err)
+		return nil, nil, fmt.Errorf("GKE Hub API client: %w", err)
 	}
 	var (
 		out         []*gkehub.Membership
@@ -305,12 +343,7 @@ func listFleetMemberships(
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(unreachable) > 0 {
-		slices.Sort(unreachable)
-		unreachable = slices.Compact(unreachable)
-		return nil, fmt.Errorf("fleet locations unreachable while listing %s: %s", parent, strings.Join(unreachable, ", "))
-	}
-	return out, nil
+	return out, unreachable, nil
 }

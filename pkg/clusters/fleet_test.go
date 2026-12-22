@@ -647,7 +647,7 @@ func TestResolve_FleetScope_CancellationAndBrokerOwnFailureDoNotTruncate(t *test
 		}
 	})
 
-	t.Run("hub_unreachable_locations_return_error", func(t *testing.T) {
+	t.Run("hub_unreachable_locations_fail_or_emit_error_row", func(t *testing.T) {
 		hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -661,13 +661,45 @@ func TestResolve_FleetScope_CancellationAndBrokerOwnFailureDoNotTruncate(t *test
 		}))
 		defer hubSrv.Close()
 
+		// KeepFailedScopes=false: fails loudly naming the unreachable location.
 		_, err := Resolve(context.Background(), Options{
 			ClustersFrom:   "fleet:host-proj",
 			GoogleAuth:     GoogleAuthInjected,
 			GKEHubEndpoint: hubSrv.URL,
 		})
 		if err == nil || !strings.Contains(err.Error(), "unreachable") || !strings.Contains(err.Error(), "europe-west1") {
-			t.Fatalf("err = %v, want unreachable location error naming europe-west1", err)
+			t.Fatalf("KeepFailedScopes=false err = %v, want unreachable location error naming europe-west1", err)
+		}
+
+		// KeepFailedScopes=true: preserves reachable clusters AND emits a ResolveError row for the unreachable region.
+		got, err := Resolve(context.Background(), Options{
+			ClustersFrom:     "fleet:host-proj",
+			KeepFailedScopes: true,
+			GoogleAuth:       GoogleAuthInjected,
+			GKEHubEndpoint:   hubSrv.URL,
+			ListGKE: func(_ context.Context, _ string) ([]*container.Cluster, error) {
+				return []*container.Cluster{dnsCluster("alpha", "us-central1", "alpha.gke.goog", false)}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("KeepFailedScopes=true unexpected err: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("KeepFailedScopes=true got %d entries, want 2: %+v", len(got), got)
+		}
+		var okCount, errCount int
+		for _, c := range got {
+			if c.ResolveError != nil {
+				errCount++
+				if c.Profile != "fleet:host-proj:unreachable" || !strings.Contains(c.ResolveError.Error(), "europe-west1") {
+					t.Errorf("error row = %+v, want Profile=fleet:host-proj:unreachable mentioning europe-west1", c)
+				}
+			} else {
+				okCount++
+			}
+		}
+		if okCount != 1 || errCount != 1 {
+			t.Fatalf("got okCount=%d errCount=%d, want 1 and 1", okCount, errCount)
 		}
 	})
 }
