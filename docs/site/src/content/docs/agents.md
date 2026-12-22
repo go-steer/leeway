@@ -27,9 +27,9 @@ In `leeway mcp`, `--timeout` bounds the entire `report` tool call (both target d
 # Evaluate explicit targets: GKE resource paths, triples, gke_ contexts, name=endpoint pairs, or kubeconfig contexts
 leeway report --clusters=projects/my-project/locations/us-east1/clusters/prod-us-east1,prod-us-west1=https://10.0.0.2:6443
 
-# Evaluate every context in a kubeconfig, or every GKE cluster across one or more scopes
+# Evaluate every context in a kubeconfig, a GKE fleet, or every GKE cluster across one or more scopes
 leeway report --clusters-from=kubeconfig:/etc/leeway/kubeconfig
-leeway report --clusters-from=my-project,other-project/us-central1
+leeway report --clusters-from=fleet:my-fleet-host,other-project/us-central1
 
 # Evaluate every Cluster Agent profile in a Hermes profiles directory
 leeway report --profiles-dir=/opt/data/profiles
@@ -41,7 +41,7 @@ leeway report --kubeconfig=~/.kube/config --context=my-cluster
 leeway report --context=my-cluster --topology-tier-c-signals --all --pretty=false
 ```
 
-`--clusters-from` names one or more comma-separated discovery scopes (`kubeconfig[:/path]`, `profiles:/path`, `<project>[/<location>]`, or `projects/<project>/locations/<loc|->`), never a file of targets. In distroless tasks without ADC or a metadata server, `--google-auth=injected` (or `LEEWAY_GOOGLE_AUTH=injected` / `CORE_AGENT_GOOGLE_AUTH=injected` / `MAST_GOOGLE_AUTH=injected`) sends a static placeholder bearer for gateway token injection, and `CREDENTIAL_PROXY_URL` (+ `CREDENTIAL_PROXY_TOKEN_FILE`) uses native `client-go` without shelling out to `kubectl`. See [One-shot multi-cluster reports](/getting-started/report/) for every flag.
+`--clusters-from` names one or more comma-separated discovery scopes (`kubeconfig[:/path]`, `profiles:/path`, `fleet:<host-project>`, `<project>[/<location>]`, or `projects/<project>/locations/<loc|->`), never a file of targets. In distroless tasks without ADC or a metadata server, `--google-auth=injected` (or `LEEWAY_GOOGLE_AUTH=injected` / `CORE_AGENT_GOOGLE_AUTH=injected` / `MAST_GOOGLE_AUTH=injected`) sends a static placeholder bearer for gateway token injection, and `CREDENTIAL_PROXY_URL` (+ `CREDENTIAL_PROXY_TOKEN_FILE`) uses native `client-go` without shelling out to `kubectl`. See [One-shot multi-cluster reports](/getting-started/report/) for every flag.
 
 ### Reading the JSON output
 

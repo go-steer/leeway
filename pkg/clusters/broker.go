@@ -73,9 +73,10 @@ const (
 	// path on Host as a prefix).
 	brokerK8sPathFormat = "%s/v1/k8s/%s/%s/%s"
 
-	// ContainerAPIHost and PubsubAPIHost are the Google APIs the proxy's
-	// watcher route forwards to, named as the proxy's path names them.
+	// ContainerAPIHost, GKEHubAPIHost, and PubsubAPIHost are the Google APIs
+	// the proxy routes forward to, named as the proxy's path names them.
 	ContainerAPIHost = "container.googleapis.com"
+	GKEHubAPIHost    = "gkehub.googleapis.com"
 	PubsubAPIHost    = "pubsub.googleapis.com"
 
 	// authorizationHeader and bearerScheme carry the projected ServiceAccount

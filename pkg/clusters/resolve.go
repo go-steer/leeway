@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/oauth2"
 	container "google.golang.org/api/container/v1"
+	gkehub "google.golang.org/api/gkehub/v1"
 	"k8s.io/client-go/rest"
 
 	"github.com/go-steer/leeway/pkg/kube"
@@ -53,6 +54,7 @@ type Options struct {
 	// ClustersFrom is the comma-separated --clusters-from fleet discovery source:
 	//   - "kubeconfig" or "kubeconfig:/path/to/config"
 	//   - "profiles:/path/to/profiles"
+	//   - "fleet:<host-project>" (GKE Hub fleet memberships)
 	//   - "<project>", "<project>/<location>", or "projects/<project>/locations/<loc|->"
 	ClustersFrom string
 
@@ -80,14 +82,16 @@ type Options struct {
 	KeepFailedScopes bool
 
 	// Test and runtime injection seams.
-	Getenv      func(string) string
-	Describe    func(ctx context.Context, id Identity) (*container.Cluster, error)
-	ListGKE     func(ctx context.Context, parent string) ([]*container.Cluster, error)
-	TokenSource func(ctx context.Context) (oauth2.TokenSource, error)
-	GKEEndpoint string
-	Broker      *Broker
-	BuildDirect func(kubeconfig, kubectx string, inCluster bool) (*rest.Config, error)
-	OnSkip      func(source string, err error)
+	Getenv               func(string) string
+	Describe             func(ctx context.Context, id Identity) (*container.Cluster, error)
+	ListGKE              func(ctx context.Context, parent string) ([]*container.Cluster, error)
+	ListFleetMemberships func(ctx context.Context, parent string) ([]*gkehub.Membership, error)
+	TokenSource          func(ctx context.Context) (oauth2.TokenSource, error)
+	GKEEndpoint          string
+	GKEHubEndpoint       string
+	Broker               *Broker
+	BuildDirect          func(kubeconfig, kubectx string, inCluster bool) (*rest.Config, error)
+	OnSkip               func(source string, err error)
 }
 
 func (o Options) getenv() func(string) string {
@@ -261,6 +265,7 @@ type scopeKind int
 
 const (
 	scopeKindGKE scopeKind = iota
+	scopeKindFleet
 	scopeKindKubeconfig
 	scopeKindProfiles
 )
@@ -304,9 +309,23 @@ func parseScope(raw, fullFlag string) (parsedScope, error) {
 			path:    dir,
 		}, nil
 	}
+	if after, ok := strings.CutPrefix(s, fleetPrefix); ok {
+		host := strings.TrimSpace(after)
+		if host == "" || !validGCPProjectScope(host) {
+			return parsedScope{}, fmt.Errorf("--clusters-from=%q: invalid fleet host project in %q (expected fleet:<host-project>)", fullFlag, s)
+		}
+		disp := fleetPrefix + host
+		return parsedScope{
+			kind:    scopeKindFleet,
+			key:     "fleet:" + host,
+			display: disp,
+			source:  disp,
+			project: host,
+		}, nil
+	}
 	project, location, ok := NormalizeScopeToken(s)
 	if !ok {
-		return parsedScope{}, fmt.Errorf("--clusters-from=%q: scope %q must be kubeconfig[:path], profiles:<dir>, or <project>[/<location>]", fullFlag, s)
+		return parsedScope{}, fmt.Errorf("--clusters-from=%q: scope %q must be kubeconfig[:path], profiles:<dir>, fleet:<host-project>, or <project>[/<location>]", fullFlag, s)
 	}
 	disp := project
 	if location != "" {
@@ -462,6 +481,9 @@ func resolveSingleScope(ctx context.Context, sc parsedScope, multiScope bool, fi
 	switch sc.kind {
 	case scopeKindProfiles:
 		return resolveFromProfilesDirScope(ctx, sc.path, filterSpecs, multiScope, opts, disc)
+
+	case scopeKindFleet:
+		return resolveFleetScope(ctx, sc, multiScope, filterSpecs, opts, disc, googleAuthMode)
 
 	case scopeKindKubeconfig:
 		kcPath := sc.path

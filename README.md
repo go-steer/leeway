@@ -35,9 +35,9 @@ Designed to be invoked by an external process, CLI workflow, or AI agent (either
 # Evaluate explicit targets: GKE resource paths, triples, gke_ contexts, name=endpoint pairs, or kubeconfig contexts
 leeway report --clusters=projects/my-project/locations/us-east1/clusters/gke-prod-us-east1,gke-prod-us-west1=https://10.0.0.2:6443
 
-# Evaluate every context in a kubeconfig, or every GKE cluster across one or more scopes
+# Evaluate every context in a kubeconfig, a GKE fleet, or every GKE cluster across one or more scopes
 leeway report --clusters-from=kubeconfig:/etc/leeway/kubeconfig
-leeway report --clusters-from=my-project,other-project/us-central1
+leeway report --clusters-from=fleet:my-fleet-host,other-project/us-central1
 
 # Serve `report` over stdio as a read-only MCP server (e.g. for core-agent / shipmind)
 leeway mcp
@@ -54,7 +54,7 @@ leeway report --kubeconfig=~/.kube/config --context=gke_my-project_us-central1_p
 | Flag | Default | Description |
 |---|---|---|
 | `--clusters` | `""` | Comma-separated cluster targets (`projects/<p>/locations/<l>/clusters/<c>`, `<p>/<l>/<c>`, `gke_<p>_<l>_<c>`, `name=https://host:port`, or kubeconfig context names); resolved against `--kubeconfig` / `KUBECONFIG` when set, or a filter when `--profiles-dir` or `--clusters-from` is set |
-| `--clusters-from` | `""` | Comma-separated fleet discovery scopes: `kubeconfig[:/path]`, `profiles:/path/to/profiles`, `<project>[/<location>]`, or `projects/<project>/locations/<loc\|->` (partial scope failures emit `"status": "error"` entries when other scopes succeed) |
+| `--clusters-from` | `""` | Comma-separated fleet discovery scopes: `kubeconfig[:/path]`, `profiles:/path/to/profiles`, `fleet:<host-project>`, `<project>[/<location>]`, or `projects/<project>/locations/<loc\|->` (partial scope failures emit `"status": "error"` entries when other scopes succeed) |
 | `--profiles-dir` | `""` | Hermes profiles directory; each Cluster Agent profile's `config.yaml` carries a `cluster_identity` block |
 | `--kubeconfig` | `""` | Path to kubeconfig file (falls back to `KUBECONFIG`, then `~/.kube/config`) |
 | `--context` | `""` | Kubeconfig context to use |

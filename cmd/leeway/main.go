@@ -132,7 +132,7 @@ func runWatchCmd(args []string, stdout, stderr *os.File) int {
 	var o options
 
 	fs.StringVar(&o.clusters, "clusters", "", "Comma-separated list of target clusters (`projects/<p>/locations/<l>/clusters/<c>`, `<p>/<l>/<c>`, `gke_<p>_<l>_<c>`, `name=https://endpoint`, or kubeconfig contexts).")
-	fs.StringVar(&o.clustersFrom, "clusters-from", "", "Comma-separated fleet discovery scopes (`kubeconfig[:/path]`, `profiles:/path/to/profiles`, or `<project>[/<location>]`).")
+	fs.StringVar(&o.clustersFrom, "clusters-from", "", "Comma-separated fleet discovery scopes (`kubeconfig[:/path]`, `profiles:/path/to/profiles`, `fleet:<host-project>`, or `<project>[/<location>]`).")
 	fs.StringVar(&o.profilesDir, "profiles-dir", "", "Path to a Hermes profiles directory where each Cluster Agent profile has a config.yaml with a cluster_identity block.")
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Path to a kubeconfig. Empty uses KUBECONFIG or ~/.kube/config, or in-cluster service account under --in-cluster.")
 	fs.StringVar(&o.kubeContext, "context", "", "Context in the kubeconfig to use instead of its current-context.")
