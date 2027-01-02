@@ -17,7 +17,7 @@ leeway version
 
 ## Build from source (`go install`)
 
-With Go 1.26+:
+With Go 1.27+:
 
 ```sh
 go install github.com/go-steer/leeway/cmd/leeway@latest

@@ -316,7 +316,7 @@ func TestState_CountStates(t *testing.T) {
 			// Still bound to its node and still occupying that domain. The
 			// node being unreachable is a fact the inventory records.
 			"unknown phase counts as running",
-			[]podOpt{phase(corev1.PodUnknown)},
+			[]podOpt{phase(corev1.PodPhase("Unknown"))},
 			leeway.StateRunning, true,
 		},
 		{"succeeded is not counted", []podOpt{phase(corev1.PodSucceeded)}, 0, false},
