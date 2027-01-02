@@ -72,8 +72,11 @@ linters:
         - G104
         - G306
     goheader:
+      values:
+        regexp:
+          copyright-year: '20\d\d(-20\d\d)?'
       template: |-
-        Copyright {{ YEAR-RANGE }} Google LLC
+        Copyright {{ copyright-year }} Google LLC
 
         Licensed under the Apache License, Version 2.0 (the "License");
         you may not use this file except in compliance with the License.

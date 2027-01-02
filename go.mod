@@ -1,6 +1,6 @@
 module github.com/go-steer/leeway
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/go-logr/stdr v1.2.2
